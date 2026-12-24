@@ -1,0 +1,153 @@
+name: okabe-build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM: https://github.com/qarmin/czkawka.git
+  SHA: f9be31f586f9473a91b9fe3785b7ba76ddaecf44
+  VERSION: 12.0.2
+  RUST: 1.94.1
+  CARGO_TERM_COLOR: never
+
+jobs:
+  windows-x64:
+    runs-on: windows-2025
+    timeout-minutes: 150
+    steps:
+      - name: Get this repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Get upstream at the audited commit and patch it
+        shell: bash
+        run: |
+          git init -q src
+          git -C src config core.autocrlf false
+          git -C src fetch -q --depth 1 "$UPSTREAM" "$SHA"
+          git -C src checkout -q FETCH_HEAD
+          test "$(git -C src rev-parse HEAD)" = "$SHA"
+          git -C src apply --check ../okabe/okabe.patch
+          git -C src apply ../okabe/okabe.patch
+          git -C src diff --stat
+          grep -q 'fn portable_folder' src/czkawka_core/src/common/config_cache_path.rs
+
+      - name: Install the Rust version upstream uses
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+          rustc -vV
+
+      # Upstream sets the icon with a downloaded rcedit.exe; the Windows SDK's rc.exe does it at link time.
+      - name: Make the icon resource
+        shell: pwsh
+        run: |
+          $rc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\rc.exe" | Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
+          $ico = (Resolve-Path src/krokiet/icons/krokiet_logo_flag.ico).Path -replace '\\', '/'
+          "1 ICON `"$ico`"" | Set-Content icon.rc -Encoding ascii
+          & $rc.FullName /nologo /fo icon.res icon.rc
+          if ($LASTEXITCODE) { throw 'rc failed' }
+
+      # No Skia: its crate downloads a prebuilt library at build time.
+      - name: Build Krokiet and the command-line program
+        shell: bash
+        run: |
+          RES="$(cygpath -m "$PWD/icon.res")"
+          cd src
+          cargo fetch --locked --target x86_64-pc-windows-msvc
+          cargo rustc --release --locked --offline -p krokiet --bin krokiet --no-default-features --features "winit_femtovg,winit_software,femtovg_wgpu" -- -C "link-arg=$RES"
+          cargo build --release --locked --offline -p czkawka_cli
+          git diff --exit-code --stat Cargo.lock
+          mkdir -p ../out/Krokiet
+          cp target/release/krokiet.exe target/release/czkawka_cli.exe ../out/Krokiet/
+
+      - name: Check the exes
+        shell: pwsh
+        run: |
+          $dumpbin = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -Last 1
+          foreach ($e in 'krokiet.exe', 'czkawka_cli.exe') {
+            Write-Host "== $e"
+            $deps = & $dumpbin /nologo /dependents "out/Krokiet/$e" | Where-Object { $_ -match '\.dll' } | ForEach-Object { $_.Trim().ToLower() }
+            $deps | ForEach-Object { Write-Host "  $_" }
+            $net = $deps | Where-Object { $_ -match '^(winhttp|wininet|ws2_32|urlmon|dnsapi|webio)\.dll' }
+            if ($net) { Write-Host "::warning::$e links $($net -join ', ')" }
+          }
+
+      - name: Test the command-line program
+        shell: bash
+        run: |
+          mkdir t && cd t
+          mkdir files
+          head -c 20000 /dev/urandom > files/a.bin && cp files/a.bin files/b.bin && head -c 20000 /dev/urandom > files/c.bin
+          code=0
+          ../out/Krokiet/czkawka_cli.exe dup -d "$(cygpath -w "$PWD/files")" -f result.txt || code=$?
+          echo "exit code $code (upstream uses 11 for: something found)"
+          cat result.txt
+          grep -q 'a.bin' result.txt && grep -q 'b.bin' result.txt
+          if grep -q 'c.bin' result.txt; then echo "::error::a unique file was reported"; exit 1; fi
+          test "$(ls files | wc -l)" = 3
+          find ../out/Krokiet/data | head
+          test -d ../out/Krokiet/data/cache
+          rm -rf ../out/Krokiet/data
+
+      - name: Smoke test
+        shell: pwsh
+        env:
+          SLINT_BACKEND: winit-software # the runner has no graphics card
+        run: ./okabe/smoke.ps1 -Exe out/Krokiet/krokiet.exe -Expect data/config/Krokiet -Name 'Krokiet|Czkawka|Qarmin' -Shot "$PWD/screenshot.png"
+
+      - name: Pack
+        shell: pwsh
+        run: |
+          foreach ($b in 'winit-femtovg', 'femtovg-wgpu', 'winit-software') {
+            "@echo off`r`nset SLINT_BACKEND=$b`r`nstart `"`" `"%~dp0krokiet.exe`" %*" | Set-Content "out/Krokiet/krokiet_$($b -replace '-', '_').bat" -Encoding ascii
+          }
+          New-Item -ItemType Directory out/Krokiet/licenses, dist | Out-Null
+          Copy-Item src/krokiet/LICENSE* out/Krokiet/licenses
+          Copy-Item src/czkawka_core/LICENSE_MIT out/Krokiet/licenses/czkawka_core_and_cli_LICENSE_MIT
+          Copy-Item README.md out/Krokiet/OKABE-README.md
+          $zip = "Krokiet_${env:VERSION}-okabe_windows_x64_portable.zip"
+          Compress-Archive out/Krokiet "dist/$zip"
+          "$((Get-FileHash "dist/$zip").Hash.ToLower())  $zip" | Set-Content dist/SHA256SUMS.txt
+          foreach ($e in 'krokiet.exe', 'czkawka_cli.exe') { "$((Get-FileHash "out/Krokiet/$e").Hash.ToLower())  Krokiet/$e" | Add-Content exe-hashes.txt }
+          Get-Content dist/SHA256SUMS.txt, exe-hashes.txt
+
+      - name: Upload the build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: krokiet-okabe-windows-x64
+          path: dist/
+          if-no-files-found: error
+
+      - name: Upload the records
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: krokiet-okabe-records
+          path: |
+            screenshot.png
+            exe-hashes.txt
+
+  unit-tests:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - name: Get this repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run upstream's tests on the patched source
+        shell: bash
+        run: |
+          git init -q src
+          git -C src config core.autocrlf false
+          git -C src fetch -q --depth 1 "$UPSTREAM" "$SHA"
+          git -C src checkout -q FETCH_HEAD
+          test "$(git -C src rev-parse HEAD)" = "$SHA"
+          git -C src apply ../okabe/okabe.patch
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+          cd src
+          cargo test --locked -p czkawka_core -p krokiet
