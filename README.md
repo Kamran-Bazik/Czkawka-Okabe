@@ -26,6 +26,6 @@ Upstream has no update check and no telemetry, so nothing had to be removed.
 
 ## Use
 
-Unzip and run `krokiet.exe`. If the window is blank or broken, try one of the `.bat` files. The video tools need
+Unzip and run `krokiet.exe`. It needs the Microsoft Visual C++ 2015-2022 runtime (x64). If the window is blank or broken, try one of the `.bat` files. The video tools need
 `ffmpeg.exe` and `ffprobe.exe` beside the exe or in `PATH`. HEIC and AVIF photos are not supported by this build
 (nor by the official Windows ones). The build is not code-signed, so SmartScreen warns.
