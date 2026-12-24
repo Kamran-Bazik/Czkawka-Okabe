@@ -1,0 +1,62 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index c3326de..771cccb 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -41,8 +41,8 @@ overflow-checks = true
+ # But it is used to optimize release builds(and probably also in CI, where time is not so important as in local development)
+ # Fat lto, generates a lot smaller executable than thin lto
+ # Also using codegen-units = 1, to generate smaller binaries
+-#lto = "fat"
+-#codegen-units = 1
++lto = "fat"
++codegen-units = 1
+ 
+ # Optimize all dependencies except application/workspaces, even in debug builds to get reasonable performance e.g. when opening images
+ [profile.dev.package."*"] # OPT PACKAGES
+diff --git a/czkawka_core/src/common/config_cache_path.rs b/czkawka_core/src/common/config_cache_path.rs
+index 0dc9950..3340e98 100644
+--- a/czkawka_core/src/common/config_cache_path.rs
++++ b/czkawka_core/src/common/config_cache_path.rs
+@@ -49,6 +49,23 @@ fn android_default_dirs(_cache_name: &str, _config_name: &str) -> (Option<PathBu
+     (None, None)
+ }
+ 
++/// OKABE: portable build. On Windows the default folders are `data\cache` and `data\config` beside the exe.
++/// If that place can't be written (e.g. Program Files), upstream's folders in the user profile are used.
++#[cfg(windows)]
++fn portable_folder(kind: &str, name: &str) -> Option<PathBuf> {
++    let folder = env::current_exe().ok()?.parent()?.join("data").join(kind).join(name);
++    fs::create_dir_all(&folder).ok()?;
++    let probe = folder.join(".okabe_write_test");
++    File::create(&probe).ok()?;
++    let _ = fs::remove_file(&probe);
++    Some(folder)
++}
++
++#[cfg(not(windows))]
++fn portable_folder(_kind: &str, _name: &str) -> Option<PathBuf> {
++    None
++}
++
+ fn resolve_folder(env_var: &str, default_folder: Option<PathBuf>, name: &'static str, warnings: &mut Vec<String>) -> Option<PathBuf> {
+     let default_folder_str = default_folder.as_ref().map_or("<not available>".to_string(), |t| t.to_string_lossy().to_string());
+ 
+@@ -121,11 +138,14 @@ pub fn set_config_cache_path(cache_name: &'static str, config_name: &'static str
+     let cache_folder_env = env::var("CZKAWKA_CACHE_PATH").unwrap_or_default().trim().to_string();
+ 
+     let (android_cache_folder, android_config_folder) = android_default_dirs(cache_name, config_name);
+-    let default_cache_folder = ProjectDirs::from("pl", "Qarmin", cache_name)
+-        .map(|proj_dirs| proj_dirs.cache_dir().to_path_buf())
++    // With both variables set there is nothing to default, so no folder is made beside the exe
++    let default_cache_folder = (cache_folder_env.is_empty().then(|| portable_folder("cache", cache_name)))
++        .flatten()
++        .or_else(|| ProjectDirs::from("pl", "Qarmin", cache_name).map(|proj_dirs| proj_dirs.cache_dir().to_path_buf()))
+         .or(android_cache_folder);
+-    let default_config_folder = ProjectDirs::from("pl", "Qarmin", config_name)
+-        .map(|proj_dirs| proj_dirs.config_dir().to_path_buf())
++    let default_config_folder = (config_folder_env.is_empty().then(|| portable_folder("config", config_name)))
++        .flatten()
++        .or_else(|| ProjectDirs::from("pl", "Qarmin", config_name).map(|proj_dirs| proj_dirs.config_dir().to_path_buf()))
+         .or(android_config_folder);
+ 
+     let default_config_path_exists = default_config_folder.as_ref().is_some_and(|t| t.exists());
