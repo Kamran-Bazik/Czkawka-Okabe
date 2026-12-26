@@ -34,6 +34,10 @@ jobs:
           git -C src diff --stat
           grep -q 'fn portable_folder' src/czkawka_core/src/common/config_cache_path.rs
 
+      - name: Recolour the icons
+        shell: bash
+        run: python -I okabe/look.py src look-originals
+
       - name: Install the Rust version upstream uses
         shell: bash
         run: |
@@ -62,13 +66,20 @@ jobs:
           cargo build --release --locked --offline -p czkawka_cli
           git diff --exit-code --stat Cargo.lock
           mkdir -p ../out/Krokiet
-          cp target/release/krokiet.exe target/release/czkawka_cli.exe ../out/Krokiet/
+          cp target/release/krokiet.exe ../out/Krokiet/Krokiet-Okabe.exe
+          cp target/release/czkawka_cli.exe ../out/Krokiet/
+
+      - name: Check the exe name and its icons
+        shell: bash
+        run: |
+          test ! -e out/Krokiet/krokiet.exe
+          python -I okabe/check_exe.py out/Krokiet/Krokiet-Okabe.exe --icon src/krokiet/icons/krokiet_logo_flag.ico --inside out/Krokiet/Krokiet-Okabe.exe src/krokiet/icons/krokiet_logo_flag.svg src/krokiet/icons/krokiet_logo_flag_name_vertical.png
 
       - name: Check the exes
         shell: pwsh
         run: |
           $dumpbin = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -Last 1
-          foreach ($e in 'krokiet.exe', 'czkawka_cli.exe') {
+          foreach ($e in 'Krokiet-Okabe.exe', 'czkawka_cli.exe') {
             Write-Host "== $e"
             $deps = & $dumpbin /nologo /dependents "out/Krokiet/$e" | Where-Object { $_ -match '\.dll' } | ForEach-Object { $_.Trim().ToLower() }
             $deps | ForEach-Object { Write-Host "  $_" }
@@ -97,13 +108,13 @@ jobs:
         shell: pwsh
         env:
           SLINT_BACKEND: winit-software # the runner has no graphics card
-        run: ./okabe/smoke.ps1 -Exe out/Krokiet/krokiet.exe -Expect data/config/Krokiet -Name 'Krokiet|Czkawka|Qarmin' -Shot "$PWD/screenshot.png"
+        run: ./okabe/smoke.ps1 -Exe out/Krokiet/Krokiet-Okabe.exe -Expect data/config/Krokiet -Name 'Krokiet|Czkawka|Qarmin' -Shot "$PWD/screenshot.png"
 
       - name: Pack
         shell: pwsh
         run: |
           foreach ($b in 'winit-femtovg', 'femtovg-wgpu', 'winit-software') {
-            "@echo off`r`nset SLINT_BACKEND=$b`r`nstart `"`" `"%~dp0krokiet.exe`" %*" | Set-Content "out/Krokiet/krokiet_$($b -replace '-', '_').bat" -Encoding ascii
+            "@echo off`r`nset SLINT_BACKEND=$b`r`nstart `"`" `"%~dp0Krokiet-Okabe.exe`" %*" | Set-Content "out/Krokiet/krokiet_$($b -replace '-', '_').bat" -Encoding ascii
           }
           New-Item -ItemType Directory out/Krokiet/licenses, dist | Out-Null
           Copy-Item src/krokiet/LICENSE* out/Krokiet/licenses
@@ -111,8 +122,8 @@ jobs:
           Copy-Item README.md out/Krokiet/OKABE-README.md
           $zip = "Krokiet_${env:VERSION}-okabe_windows_x64_portable.zip"
           Compress-Archive out/Krokiet "dist/$zip"
-          "$((Get-FileHash "dist/$zip").Hash.ToLower())  $zip" | Set-Content dist/SHA256SUMS.txt
-          foreach ($e in 'krokiet.exe', 'czkawka_cli.exe') { "$((Get-FileHash "out/Krokiet/$e").Hash.ToLower())  Krokiet/$e" | Add-Content exe-hashes.txt }
+          "$((Get-FileHash "dist/$zip").Hash.ToLower())  $zip`n" | Set-Content dist/SHA256SUMS.txt -NoNewline
+          foreach ($e in 'Krokiet-Okabe.exe', 'czkawka_cli.exe') { "$((Get-FileHash "out/Krokiet/$e").Hash.ToLower())  Krokiet/$e" | Add-Content exe-hashes.txt }
           Get-Content dist/SHA256SUMS.txt, exe-hashes.txt
 
       - name: Upload the build
